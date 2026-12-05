@@ -1,4 +1,15 @@
 # Changelog
+## [0.7.0] - 2026-12-05
+
+### Documentation
+
+- *(handoff)* V0.6.0 publicada; sin pendientes
+- *(handoff)* PR #76 de tamaño de letra en notas
+- *(openspec)* Archiva notas-tamano-letra y actualiza el handoff
+
+### Features
+
+- *(notas)* Tamaño de letra configurable con A−/A+
 ## [0.6.0] - 2026-11-22
 
 ### Bug Fixes
@@ -35,6 +46,7 @@
 - *(spec)* Archiva el change boton-importar-guion y el plan 014
 - *(docs)* Cierra la verificación manual del botón «Importar guion» (#67)
 - *(plans)* Archiva los planes 005, 006 y 007 (completados)
+- Release v0.6.0
 ## [0.5.0] - 2026-11-15
 
 ### Documentation
