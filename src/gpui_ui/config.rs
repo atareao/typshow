@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::theme::{NOTES_PANEL_MAX_WIDTH, NOTES_PANEL_MIN_WIDTH};
+use super::theme::{
+    NOTES_FONT_SIZE_DEFAULT, NOTES_FONT_SIZE_MAX, NOTES_FONT_SIZE_MIN, NOTES_PANEL_MAX_WIDTH,
+    NOTES_PANEL_MIN_WIDTH,
+};
 
 /// Nombre del subdirectorio de la app dentro de la configuración del usuario.
 const APP_DIR: &str = "typshow";
@@ -13,6 +16,9 @@ const THEME_FILE: &str = "theme";
 
 /// Nombre del fichero que guarda el ancho del panel de notas.
 pub const NOTES_WIDTH_FILE: &str = "notes_width";
+
+/// Nombre del fichero que guarda el tamaño de letra de las notas.
+pub const NOTES_FONT_SIZE_FILE: &str = "notes_font_size";
 
 /// Directorio de configuración de la app: `$XDG_CONFIG_HOME/typshow` o, si no,
 /// `$HOME/.config/typshow`. `None` si no hay variable de entorno utilizable.
@@ -87,6 +93,47 @@ pub fn save_notes_width_to(path: &Path, width: f32) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, format!("{}\n", sanitize_notes_width(width)))
+}
+
+/// `true` si `size` es finito y cae dentro de `[NOTES_FONT_SIZE_MIN,
+/// NOTES_FONT_SIZE_MAX]` (límites inclusivos).
+fn notes_font_size_in_range(size: f32) -> bool {
+    size.is_finite() && (NOTES_FONT_SIZE_MIN..=NOTES_FONT_SIZE_MAX).contains(&size)
+}
+
+/// Recorta `size` a los límites del tamaño de letra. El recorte se aplica
+/// **solo al guardar**; al cargar, un valor fuera de rango se descarta (ver
+/// [`load_notes_font_size_from`]).
+fn sanitize_notes_font_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(NOTES_FONT_SIZE_MIN, NOTES_FONT_SIZE_MAX)
+    } else {
+        NOTES_FONT_SIZE_DEFAULT
+    }
+}
+
+/// Ruta del fichero de tamaño de letra de las notas
+/// (`<config_dir>/notes_font_size`). `None` si no hay config_dir.
+pub fn notes_font_size_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join(NOTES_FONT_SIZE_FILE))
+}
+
+/// Lee el tamaño de letra de las notas de `path`. `None` si el fichero no
+/// existe, su contenido no es un número finito o el valor cae **fuera** del
+/// rango válido; en esos casos el llamante usa `NOTES_FONT_SIZE_DEFAULT`. El
+/// recorte a los límites es cosa del guardado ([`save_notes_font_size_to`]).
+pub fn load_notes_font_size_from(path: &Path) -> Option<f32> {
+    let raw: f32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    notes_font_size_in_range(raw).then_some(raw)
+}
+
+/// Escribe `size` (recortado a los límites) en `path`, creando el directorio
+/// padre si hace falta. Contenido: el tamaño seguido de un salto de línea.
+pub fn save_notes_font_size_to(path: &Path, size: f32) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, format!("{}\n", sanitize_notes_font_size(size)))
 }
 
 #[cfg(test)]
@@ -228,6 +275,108 @@ mod tests {
         save_notes_width_to(&path, 0.).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "200\n");
         assert_eq!(load_notes_width_from(&path), Some(NOTES_PANEL_MIN_WIDTH));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trip_tamano_letra() {
+        let dir = temp_dir("font_roundtrip");
+        let path = dir.join(NOTES_FONT_SIZE_FILE);
+
+        save_notes_font_size_to(&path, 20.).unwrap();
+        assert_eq!(load_notes_font_size_from(&path), Some(20.));
+
+        save_notes_font_size_to(&path, 13.).unwrap();
+        assert_eq!(load_notes_font_size_from(&path), Some(13.));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tamano_letra_ausente_none() {
+        let dir = temp_dir("font_missing");
+        let path = dir.join(NOTES_FONT_SIZE_FILE);
+
+        assert_eq!(load_notes_font_size_from(&path), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tamano_letra_invalido_none() {
+        let dir = temp_dir("font_invalid");
+        let path = dir.join(NOTES_FONT_SIZE_FILE);
+
+        for content in ["grande\n", "", "NaN\n", "inf\n", "20px\n"] {
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(
+                load_notes_font_size_from(&path),
+                None,
+                "contenido {content:?} debe leerse como ausente"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tamano_letra_fuera_de_rango_none() {
+        let dir = temp_dir("font_out_of_range");
+        let path = dir.join(NOTES_FONT_SIZE_FILE);
+
+        // Fuera de rango (alto o bajo) se descarta al cargar: el llamante cae al
+        // tamaño por defecto. El recorte es cosa del guardado.
+        std::fs::write(&path, "100\n").unwrap();
+        assert_eq!(load_notes_font_size_from(&path), None);
+
+        std::fs::write(&path, "2\n").unwrap();
+        assert_eq!(load_notes_font_size_from(&path), None);
+
+        // Los límites exactos sí son válidos.
+        std::fs::write(&path, "10\n").unwrap();
+        assert_eq!(load_notes_font_size_from(&path), Some(NOTES_FONT_SIZE_MIN));
+
+        std::fs::write(&path, "28\n").unwrap();
+        assert_eq!(load_notes_font_size_from(&path), Some(NOTES_FONT_SIZE_MAX));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tamano_letra_recorta_y_crea_dir() {
+        let dir = temp_dir("font_save");
+        let path = dir.join("sub").join(NOTES_FONT_SIZE_FILE);
+
+        save_notes_font_size_to(&path, 10_000.).unwrap();
+        assert!(path.exists(), "el fichero de tamaño debe existir");
+        // El valor se recorta ANTES de escribir: en disco queda `28`, no `10000`.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "28\n");
+        assert_eq!(load_notes_font_size_from(&path), Some(NOTES_FONT_SIZE_MAX));
+
+        save_notes_font_size_to(&path, 0.).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "10\n");
+        assert_eq!(load_notes_font_size_from(&path), Some(NOTES_FONT_SIZE_MIN));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tamano_letra_no_finito_guarda_default() {
+        let dir = temp_dir("font_non_finite");
+        let path = dir.join(NOTES_FONT_SIZE_FILE);
+
+        for value in [f32::NAN, f32::INFINITY] {
+            save_notes_font_size_to(&path, value).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("{}\n", NOTES_FONT_SIZE_DEFAULT)
+            );
+            assert_eq!(
+                load_notes_font_size_from(&path),
+                Some(NOTES_FONT_SIZE_DEFAULT)
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

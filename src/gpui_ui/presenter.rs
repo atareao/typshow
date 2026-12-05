@@ -23,7 +23,8 @@ use super::icons;
 use super::keys::{apply_nav, clamp_boundary, quit_shortcut};
 use super::theme::{
     BORDER_WIDTH, CARET_WIDTH, CONTROL_HEIGHT, CONTROL_PADDING_X, FONT_FAMILY_MONO, FONT_SIZE_BODY,
-    FONT_SIZE_CAPTION, FONT_SIZE_SUBTITLE, FONT_SIZE_TITLE, NOTES_PANEL_MAX_WIDTH,
+    FONT_SIZE_CAPTION, FONT_SIZE_SUBTITLE, FONT_SIZE_TITLE, NOTES_FONT_SIZE_DEFAULT,
+    NOTES_FONT_SIZE_MAX, NOTES_FONT_SIZE_MIN, NOTES_FONT_SIZE_STEP, NOTES_PANEL_MAX_WIDTH,
     NOTES_PANEL_MIN_WIDTH, NOTES_PANEL_WIDTH, PANE_PADDING, Palette, RADIUS_BUTTON, RADIUS_CARD,
     SPACING_MD, SPACING_SM, SPACING_XXS, WINDOW_PADDING, palette,
 };
@@ -64,6 +65,22 @@ pub fn notes_width_after_drag(start_width: f32, dx: f32) -> f32 {
     clamp_notes_width(start_width - dx)
 }
 
+/// Recorta `size` al rango `[NOTES_FONT_SIZE_MIN, NOTES_FONT_SIZE_MAX]`. Un
+/// valor no finito cae a [`NOTES_FONT_SIZE_DEFAULT`].
+pub fn clamp_notes_font_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(NOTES_FONT_SIZE_MIN, NOTES_FONT_SIZE_MAX)
+    } else {
+        NOTES_FONT_SIZE_DEFAULT
+    }
+}
+
+/// Tamaño de letra de las notas tras aplicar un paso `delta`, siempre dentro de
+/// los límites.
+pub fn notes_font_size_after_step(current: f32, delta: f32) -> f32 {
+    clamp_notes_font_size(current + delta)
+}
+
 /// Ancho inicial del panel de notas: la preferencia guardada o
 /// [`NOTES_PANEL_WIDTH`] cuando no hay ninguna válida. La carga descarta los
 /// valores ausentes, no numéricos o fuera de rango (ver `config::load_notes_width_from`),
@@ -87,6 +104,16 @@ fn persist_notes_width(path: Option<&Path>, width: f32) {
         && let Err(e) = config::save_notes_width_to(path, width)
     {
         tracing::warn!("no se pudo guardar el ancho del panel de notas: {e}");
+    }
+}
+
+/// Persiste el tamaño de letra saneado en la preferencia. Sin ruta (no hay
+/// `config_dir`) no hace nada; un fallo de E/S se registra con `warn!`.
+fn persist_notes_font_size(path: Option<&Path>, size: f32) {
+    if let Some(path) = path
+        && let Err(e) = config::save_notes_font_size_to(path, size)
+    {
+        tracing::warn!("no se pudo guardar el tamaño de letra de las notas: {e}");
     }
 }
 
@@ -401,6 +428,22 @@ fn heading_style(level: u32) -> (f32, FontWeight) {
     }
 }
 
+/// Igual que [`heading_style`] pero escalando toda la escala por `body_size`
+/// (el tamaño del cuerpo): `body_size / FONT_SIZE_BODY`.
+///
+/// Con `body_size == NOTES_FONT_SIZE_DEFAULT` reproduce exactamente la escala
+/// del tema; al ampliar el cuerpo, los títulos crecen en la misma proporción y
+/// se mantiene la jerarquía H1 > H2 > cuerpo.
+fn heading_style_at(level: u32, body_size: f32) -> (f32, FontWeight) {
+    let scale = body_size / FONT_SIZE_BODY;
+    let (_, weight) = heading_style(level);
+    match level {
+        1 => (FONT_SIZE_TITLE * scale, weight),
+        2 => (FONT_SIZE_SUBTITLE * scale, weight),
+        _ => (body_size, weight),
+    }
+}
+
 /// Pinta un texto con formato inline (`**negrita**`, `*cursiva*` y `` `código` ``).
 ///
 /// Construye un único [`StyledText`] con el texto sin marcadores y aplica los
@@ -457,16 +500,34 @@ fn inline_text(text: &str, p: &Palette, size: f32, weight: FontWeight) -> AnyEle
 
 /// Convierte un elemento de markdown de las notas en un elemento GPUI.
 ///
+/// Envoltorio de [`note_element_with_size`] con el tamaño por defecto de las
+/// notas ([`NOTES_FONT_SIZE_DEFAULT`]).
+#[cfg_attr(not(test), expect(dead_code, reason = "solo lo usan los tests"))]
+fn note_element(el: &MdElement, p: &Palette) -> AnyElement {
+    note_element_with_size(el, p, NOTES_FONT_SIZE_DEFAULT)
+}
+
+/// Tamaño de letra con el que se pinta `el` cuando el cuerpo mide `body`:
+/// los títulos escalan ([`heading_style_at`]) y el resto usa `body`.
+fn note_text_size(el: &MdElement, body: f32) -> f32 {
+    match el {
+        MdElement::Heading(level, _) => heading_style_at(*level, body).0,
+        _ => body,
+    }
+}
+
+/// Igual que [`note_element`] pero con `size` como tamaño del cuerpo.
 /// Reutiliza `Notes::elements` (el parseo compartido de markdown) y pinta cada
 /// variante con los tokens de [`super::theme`]: los títulos usan la escala de
-/// [`heading_style`], las listas llevan viñeta, los bloques de código usan
+/// [`heading_style_at`], las listas llevan viñeta, los bloques de código usan
 /// [`FONT_FAMILY_MONO`] sobre `surface_alt` y las reglas horizontales son una
 /// línea de [`BORDER_WIDTH`]. El formato inline (`**…**`, `*…*`, `` `…` ``) se
 /// resuelve con [`inline_text`].
-fn note_element(el: &MdElement, p: &Palette) -> AnyElement {
+fn note_element_with_size(el: &MdElement, p: &Palette, size: f32) -> AnyElement {
+    let size = note_text_size(el, size);
     match el {
         MdElement::Heading(level, text) => {
-            let (size, weight) = heading_style(*level);
+            let (_, weight) = heading_style(*level);
             div()
                 .mt(px(SPACING_SM))
                 .mb(px(SPACING_XXS))
@@ -475,7 +536,7 @@ fn note_element(el: &MdElement, p: &Palette) -> AnyElement {
         }
         MdElement::Paragraph(text) => div()
             .mb(px(SPACING_XXS))
-            .child(inline_text(text, p, FONT_SIZE_BODY, FontWeight::NORMAL))
+            .child(inline_text(text, p, size, FontWeight::NORMAL))
             .into_any_element(),
         MdElement::ListItem(text) => div()
             .mb(px(SPACING_XXS))
@@ -485,16 +546,16 @@ fn note_element(el: &MdElement, p: &Palette) -> AnyElement {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(FONT_SIZE_BODY))
+                    .text_size(px(size))
                     .text_color(p.fg)
                     .child("•"),
             )
-            .child(div().flex_1().min_w_0().child(inline_text(
-                text,
-                p,
-                FONT_SIZE_BODY,
-                FontWeight::NORMAL,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(inline_text(text, p, size, FontWeight::NORMAL)),
+            )
             .into_any_element(),
         MdElement::CodeBlock(code) => div()
             .mb(px(SPACING_SM))
@@ -504,7 +565,7 @@ fn note_element(el: &MdElement, p: &Palette) -> AnyElement {
             .border_color(p.border)
             .rounded(px(RADIUS_BUTTON))
             .font_family(FONT_FAMILY_MONO)
-            .text_size(px(FONT_SIZE_BODY))
+            .text_size(px(size))
             .text_color(p.fg)
             .child(code.clone())
             .into_any_element(),
@@ -876,6 +937,8 @@ impl EditorLayout {
 struct TextElement {
     view: Entity<PresenterView>,
     target: EditorTarget,
+    /// Tamaño de letra con el que se conforma el texto (fija el alto de línea).
+    font_size: f32,
 }
 
 /// Estado que el `TextElement` calcula en `prepaint` y consume en `paint`.
@@ -896,9 +959,9 @@ const SELECTION_ALPHA: f32 = 0.3;
 
 /// Conforma el texto del editor y calcula la geometría que pinta el `TextElement`.
 ///
-/// Es una función libre, no un método, para poder ejercitarla en tests headless
-/// con el `TestPlatform`: separa el cálculo (líneas, resaltado, subrayado y
-/// cursor) de la lectura del modelo y del guardado en la vista.
+/// Envoltorio de [`editor_frame_with_size`] con el tamaño del cuerpo
+/// ([`FONT_SIZE_BODY`]).
+#[cfg_attr(not(test), expect(dead_code, reason = "solo lo usan los tests"))]
 fn editor_frame(
     text: &str,
     selection: &Range<usize>,
@@ -908,8 +971,47 @@ fn editor_frame(
     window: &mut Window,
     p: &Palette,
 ) -> EditorFrame {
-    let style = window.text_style();
-    let line_height = window.line_height();
+    editor_frame_with_size(
+        text,
+        selection,
+        marked,
+        cursor,
+        bounds,
+        window,
+        p,
+        FONT_SIZE_BODY,
+    )
+}
+
+/// Estilo de texto del editor para `font_size`, partiendo del estilo de ventana.
+fn editor_text_style(window: &Window, font_size: f32) -> gpui::TextStyle {
+    let mut style = window.text_style();
+    style.font_size = px(font_size).into();
+    style
+}
+
+/// Conforma el texto del editor y calcula la geometría que pinta el `TextElement`.
+///
+/// Es una función libre, no un método, para poder ejercitarla en tests headless
+/// con el `TestPlatform`: separa el cálculo (líneas, resaltado, subrayado y
+/// cursor) de la lectura del modelo y del guardado en la vista. `font_size` fija
+/// tanto el tamaño de fuente como el alto de línea.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "la firma la fijan los tests headless; agrupar parámetros complicaría la lectura"
+)]
+fn editor_frame_with_size(
+    text: &str,
+    selection: &Range<usize>,
+    marked: Option<&Range<usize>>,
+    cursor: usize,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    p: &Palette,
+    font_size: f32,
+) -> EditorFrame {
+    let style = editor_text_style(window, font_size);
+    let line_height = style.line_height_in_pixels(window.rem_size());
     let font_size = style.font_size.to_pixels(window.rem_size());
     let text_color: Hsla = p.fg.into();
     let selection_color = Hsla::from(p.accent).opacity(SELECTION_ALPHA);
@@ -1023,14 +1125,16 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let line_count = self
-            .view
-            .read(cx)
+        let view = self.view.read(cx);
+        let line_count = view
             .editor(self.target)
             .map_or(1, |edit| line_ranges(&edit.text).len());
+        let font_size = self.font_size;
+        let line_height =
+            editor_text_style(window, font_size).line_height_in_pixels(window.rem_size());
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (window.line_height() * line_count as f32).into();
+        style.size.height = (line_height * line_count as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1053,7 +1157,7 @@ impl Element for TextElement {
         let Some(edit) = view.editor(self.target) else {
             return EditorFrame::default();
         };
-        editor_frame(
+        editor_frame_with_size(
             &edit.text,
             &edit.selection,
             edit.marked.as_ref(),
@@ -1061,6 +1165,7 @@ impl Element for TextElement {
             bounds,
             window,
             &p,
+            self.font_size,
         )
     }
 
@@ -1296,6 +1401,11 @@ pub struct PresenterView {
     notes_width: f32,
     /// Fichero donde se persiste `notes_width` (`None` sin `config_dir`).
     notes_width_path: Option<PathBuf>,
+    /// Tamaño de letra del contenido de las notas en píxeles (lo ajustan los
+    /// controles `notes-font-smaller`/`notes-font-larger`).
+    notes_font_size: f32,
+    /// Fichero donde se persiste `notes_font_size` (`None` sin `config_dir`).
+    notes_font_size_path: Option<PathBuf>,
     /// Hay un arrastre del asa de notas en curso.
     notes_dragging: bool,
     /// Posición horizontal del puntero al empezar el arrastre del asa.
@@ -1321,6 +1431,24 @@ impl PresenterView {
     fn new_with(
         deck: Entity<Deck>,
         notes_width_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_paths(
+            deck,
+            notes_width_path,
+            config::notes_font_size_path(),
+            window,
+            cx,
+        )
+    }
+
+    /// Igual que [`PresenterView::new_with`] con la ruta de la preferencia de
+    /// tamaño de letra inyectada (los tests apuntan a un directorio temporal).
+    fn new_with_paths(
+        deck: Entity<Deck>,
+        notes_width_path: Option<PathBuf>,
+        notes_font_size_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1350,6 +1478,10 @@ impl PresenterView {
                 .as_deref()
                 .and_then(config::load_notes_width_from),
         );
+        let notes_font_size = notes_font_size_path
+            .as_deref()
+            .and_then(config::load_notes_font_size_from)
+            .unwrap_or(NOTES_FONT_SIZE_DEFAULT);
         let mut view = Self {
             deck,
             focus_handle,
@@ -1364,6 +1496,8 @@ impl PresenterView {
             is_selecting: false,
             notes_width,
             notes_width_path,
+            notes_font_size,
+            notes_font_size_path,
             notes_dragging: false,
             notes_drag_start_x: px(0.),
             notes_drag_start_width: notes_width,
@@ -1633,6 +1767,7 @@ impl PresenterView {
                     .child(TextElement {
                         view: cx.entity(),
                         target: EditorTarget::Note,
+                        font_size: self.notes_font_size_effective(),
                     }),
                 )
                 .child(
@@ -1697,7 +1832,12 @@ impl PresenterView {
                 .id("notes-view-body")
                 .overflow_y_scroll()
                 .text_color(p.fg)
-                .children(notes.elements.iter().map(|el| note_element(el, p)))
+                .children(
+                    notes
+                        .elements
+                        .iter()
+                        .map(|el| note_element_with_size(el, p, self.notes_font_size_effective())),
+                )
                 .into_any_element()
         };
 
@@ -1798,7 +1938,51 @@ impl PresenterView {
                     .justify_between()
                     .items_center()
                     .text_size(px(FONT_SIZE_TITLE))
-                    .child(div().child("Notas")),
+                    .child(div().child("Notas"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(SPACING_XXS))
+                            .flex_shrink_0()
+                            .child(if self.notes_font_can_decrease() {
+                                let smaller = control_neutral("notes-font-smaller", p)
+                                    .flex_shrink_0()
+                                    .child("A−");
+                                smaller
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _e, _w, cx| {
+                                            this.adjust_notes_font_size(-NOTES_FONT_SIZE_STEP, cx);
+                                        }),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                control_disabled("notes-font-smaller", p)
+                                    .flex_shrink_0()
+                                    .child("A−")
+                                    .into_any_element()
+                            })
+                            .child(if self.notes_font_can_increase() {
+                                let larger = control_neutral("notes-font-larger", p)
+                                    .flex_shrink_0()
+                                    .child("A+");
+                                larger
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _e, _w, cx| {
+                                            this.adjust_notes_font_size(NOTES_FONT_SIZE_STEP, cx);
+                                        }),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                control_disabled("notes-font-larger", p)
+                                    .flex_shrink_0()
+                                    .child("A+")
+                                    .into_any_element()
+                            }),
+                    ),
             )
             .children((available || heading_editing).then(|| {
                 if heading_editing {
@@ -1830,6 +2014,7 @@ impl PresenterView {
                             .child(TextElement {
                                 view: cx.entity(),
                                 target: EditorTarget::Heading,
+                                font_size: FONT_SIZE_BODY,
                             }),
                         )
                         .child(
@@ -1904,6 +2089,35 @@ impl PresenterView {
     /// (el estado ya viene saneado, pero se protege ante cualquier asignación).
     fn notes_panel_width(&self) -> f32 {
         clamp_notes_width(self.notes_width)
+    }
+
+    /// `true` si el tamaño de letra aún puede aumentarse dentro del rango.
+    fn notes_font_can_increase(&self) -> bool {
+        self.notes_font_size_effective() < NOTES_FONT_SIZE_MAX
+    }
+
+    /// `true` si el tamaño de letra aún puede reducirse dentro del rango.
+    fn notes_font_can_decrease(&self) -> bool {
+        self.notes_font_size_effective() > NOTES_FONT_SIZE_MIN
+    }
+
+    /// Tamaño de letra efectivo para el render: el estado saneado a los límites
+    /// (defensa en profundidad ante cualquier asignación fuera de rango).
+    fn notes_font_size_effective(&self) -> f32 {
+        clamp_notes_font_size(self.notes_font_size)
+    }
+
+    /// Aplica un paso `delta` al tamaño de letra, lo persiste y repinta.
+    ///
+    /// Si el tamaño saneado no cambia (ya en un límite) no hace nada.
+    fn adjust_notes_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let size = notes_font_size_after_step(self.notes_font_size, delta);
+        if size == self.notes_font_size {
+            return;
+        }
+        self.notes_font_size = size;
+        persist_notes_font_size(self.notes_font_size_path.as_deref(), size);
+        cx.notify();
     }
 
     /// Asa vertical entre la previsualización y el panel de notas.
@@ -5344,5 +5558,223 @@ mod notes_width_tests {
         persist_notes_width(None, 480.);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests del tamaño de letra de las notas.
+//
+// Requisito «Tamaño de letra de las notas configurable» de
+// `openspec/changes/notas-tamano-letra/specs/gpui-ui/spec.md`: recorte y pasos
+// puros, arranque desde la preferencia, tamaño tomado del estado (vista y
+// editor) y persistencia al ajustar con los controles.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod notes_font_size_tests {
+    use super::*;
+    use crate::notes::MdElement;
+    use gpui::TestAppContext;
+
+    /// Directorio temporal único por test (evita colisiones entre tests paralelos).
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("typshow_notes_font_test_{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Crea un `PresenterView` con las rutas de preferencia inyectadas, sobre un
+    /// deck vacío y sin proyección (no abre la ventana de audiencia).
+    fn presenter_with_paths(
+        cx: &mut TestAppContext,
+        width_path: Option<PathBuf>,
+        font_path: Option<PathBuf>,
+    ) -> (Entity<PresenterView>, &mut gpui::VisualTestContext) {
+        let mut deck = Deck::empty();
+        deck.projection = false;
+        let deck = cx.update(|app| app.new(|_| deck));
+        cx.add_window_view(|window, cx| {
+            PresenterView::new_with_paths(deck, width_path, font_path, window, cx)
+        })
+    }
+
+    #[test]
+    fn clamp_tamano_letra() {
+        assert_eq!(clamp_notes_font_size(2.), NOTES_FONT_SIZE_MIN);
+        assert_eq!(clamp_notes_font_size(100.), NOTES_FONT_SIZE_MAX);
+        assert_eq!(clamp_notes_font_size(18.), 18.);
+        assert_eq!(
+            clamp_notes_font_size(NOTES_FONT_SIZE_MIN),
+            NOTES_FONT_SIZE_MIN
+        );
+        assert_eq!(
+            clamp_notes_font_size(NOTES_FONT_SIZE_MAX),
+            NOTES_FONT_SIZE_MAX
+        );
+        assert_eq!(clamp_notes_font_size(f32::NAN), NOTES_FONT_SIZE_DEFAULT);
+        assert_eq!(
+            clamp_notes_font_size(f32::INFINITY),
+            NOTES_FONT_SIZE_DEFAULT
+        );
+    }
+
+    #[test]
+    fn tamano_tras_paso() {
+        assert_eq!(notes_font_size_after_step(14., NOTES_FONT_SIZE_STEP), 15.);
+        assert_eq!(notes_font_size_after_step(14., -NOTES_FONT_SIZE_STEP), 13.);
+        assert_eq!(
+            notes_font_size_after_step(NOTES_FONT_SIZE_MAX, NOTES_FONT_SIZE_STEP),
+            NOTES_FONT_SIZE_MAX
+        );
+        assert_eq!(
+            notes_font_size_after_step(NOTES_FONT_SIZE_MIN, -NOTES_FONT_SIZE_STEP),
+            NOTES_FONT_SIZE_MIN
+        );
+    }
+
+    #[test]
+    fn vista_usa_tamano_de_estado() {
+        // El tamaño por defecto reproduce la escala del tema…
+        assert_eq!(
+            heading_style_at(1, NOTES_FONT_SIZE_DEFAULT),
+            heading_style(1)
+        );
+        assert_eq!(
+            heading_style_at(3, NOTES_FONT_SIZE_DEFAULT),
+            heading_style(3)
+        );
+        // …y al ampliar, la jerarquía se mantiene: H1 > H2 > cuerpo.
+        let body = 24.;
+        let h1 = heading_style_at(1, body).0;
+        let h2 = heading_style_at(2, body).0;
+        let h3 = heading_style_at(3, body).0;
+        assert!(h1 > h2 && h2 > h3 && h3 == body);
+        // `note_text_size` aplica la escala solo a los títulos; el resto usa el
+        // cuerpo tal cual.
+        for el in [
+            MdElement::Paragraph("texto".into()),
+            MdElement::ListItem("item".into()),
+            MdElement::CodeBlock("let x = 1;".into()),
+        ] {
+            assert_eq!(note_text_size(&el, body), body);
+        }
+        for level in 1..=3 {
+            let el = MdElement::Heading(level, "Título".into());
+            assert_eq!(note_text_size(&el, body), heading_style_at(level, body).0);
+        }
+        // Todos los elementos se pueden pintar con un tamaño distinto.
+        let p = palette(false);
+        for el in [
+            MdElement::Heading(1, "Título".into()),
+            MdElement::Paragraph("texto".into()),
+            MdElement::ListItem("item".into()),
+            MdElement::CodeBlock("let x = 1;".into()),
+            MdElement::HorizontalRule,
+            MdElement::EmptyLine,
+        ] {
+            let _ = note_element_with_size(&el, &p, body);
+        }
+    }
+
+    #[gpui::test]
+    fn arranque_tamano_letra(cx: &mut TestAppContext) {
+        let dir = temp_dir("arranque_tamano");
+        let path = dir.join(config::NOTES_FONT_SIZE_FILE);
+
+        let (view, cx) = presenter_with_paths(cx, None, None);
+        view.update_in(cx, |view, _window, _cx| {
+            assert_eq!(view.notes_font_size, NOTES_FONT_SIZE_DEFAULT);
+        });
+
+        config::save_notes_font_size_to(&path, 20.).unwrap();
+        let (view, cx) = presenter_with_paths(cx, None, Some(path.clone()));
+        view.update_in(cx, |view, _window, _cx| {
+            assert_eq!(view.notes_font_size, 20.)
+        });
+
+        std::fs::write(&path, "grande\n").unwrap();
+        let (view, cx) = presenter_with_paths(cx, None, Some(path.clone()));
+        view.update_in(cx, |view, _window, _cx| {
+            assert_eq!(view.notes_font_size, NOTES_FONT_SIZE_DEFAULT)
+        });
+
+        for out_of_range in ["100\n", "2\n"] {
+            std::fs::write(&path, out_of_range).unwrap();
+            let (view, cx) = presenter_with_paths(cx, None, Some(path.clone()));
+            view.update_in(cx, |view, _window, _cx| {
+                assert_eq!(view.notes_font_size, NOTES_FONT_SIZE_DEFAULT);
+            });
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn controles_ajustan_y_persisten(cx: &mut TestAppContext) {
+        let dir = temp_dir("controles");
+        let path = dir.join(config::NOTES_FONT_SIZE_FILE);
+        let (view, cx) = presenter_with_paths(cx, None, Some(path.clone()));
+
+        view.update_in(cx, |view, _window, cx| {
+            assert!(view.notes_font_can_increase());
+            assert!(view.notes_font_can_decrease());
+            view.adjust_notes_font_size(NOTES_FONT_SIZE_STEP, cx);
+            assert_eq!(
+                view.notes_font_size,
+                NOTES_FONT_SIZE_DEFAULT + NOTES_FONT_SIZE_STEP
+            );
+        });
+        assert_eq!(
+            config::load_notes_font_size_from(&path),
+            Some(NOTES_FONT_SIZE_DEFAULT + NOTES_FONT_SIZE_STEP)
+        );
+
+        view.update_in(cx, |view, _window, cx| {
+            view.notes_font_size = NOTES_FONT_SIZE_MAX;
+            view.adjust_notes_font_size(NOTES_FONT_SIZE_STEP, cx);
+            assert_eq!(view.notes_font_size, NOTES_FONT_SIZE_MAX);
+            assert!(!view.notes_font_can_increase());
+            view.notes_font_size = NOTES_FONT_SIZE_MIN;
+            view.adjust_notes_font_size(-NOTES_FONT_SIZE_STEP, cx);
+            assert_eq!(view.notes_font_size, NOTES_FONT_SIZE_MIN);
+            assert!(!view.notes_font_can_decrease());
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn editor_usa_tamano_de_estado(cx: &mut TestAppContext) {
+        let (view, cx) = presenter_with_paths(cx, None, None);
+        view.update_in(cx, |_view, window, _cx| {
+            let p = palette(false);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(200.)));
+            let small = editor_frame_with_size(
+                "hola",
+                &(0..0),
+                None,
+                0,
+                bounds,
+                window,
+                &p,
+                NOTES_FONT_SIZE_DEFAULT,
+            );
+            let big = editor_frame_with_size(
+                "hola",
+                &(0..0),
+                None,
+                0,
+                bounds,
+                window,
+                &p,
+                NOTES_FONT_SIZE_MAX,
+            );
+            let small_line = small.layout.expect("layout").line_height;
+            let big_line = big.layout.expect("layout").line_height;
+            assert!(
+                big_line > small_line,
+                "el alto de línea debe crecer con el tamaño"
+            );
+        });
     }
 }

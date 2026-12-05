@@ -56,6 +56,14 @@ pub const NOTES_PANEL_WIDTH: f32 = 320.;
 pub const NOTES_PANEL_MIN_WIDTH: f32 = 200.;
 /// Ancho máximo al que se puede ampliar el panel lateral de notas arrastrando el asa.
 pub const NOTES_PANEL_MAX_WIDTH: f32 = 640.;
+/// Tamaño de letra por defecto del contenido de las notas (cuerpo).
+pub const NOTES_FONT_SIZE_DEFAULT: f32 = FONT_SIZE_BODY;
+/// Tamaño mínimo de letra de las notas.
+pub const NOTES_FONT_SIZE_MIN: f32 = 10.;
+/// Tamaño máximo de letra de las notas.
+pub const NOTES_FONT_SIZE_MAX: f32 = 28.;
+/// Paso de ajuste del tamaño de letra de las notas.
+pub const NOTES_FONT_SIZE_STEP: f32 = 1.;
 
 /// Grosor de bordes, separadores y subrayados (`1px`).
 pub const BORDER_WIDTH: f32 = 1.;
@@ -420,5 +428,18 @@ mod tests {
         // El ancho por defecto queda estrictamente dentro de los límites.
         const { assert!(NOTES_PANEL_MIN_WIDTH < NOTES_PANEL_WIDTH) };
         const { assert!(NOTES_PANEL_WIDTH < NOTES_PANEL_MAX_WIDTH) };
+    }
+
+    #[test]
+    // Los tokens se comparan como constantes; la comparación es intencional.
+    #[allow(clippy::assertions_on_constants)]
+    fn tokens_tamano_letra_notas() {
+        assert_eq!(NOTES_FONT_SIZE_DEFAULT, FONT_SIZE_BODY);
+        assert!(NOTES_FONT_SIZE_MIN < NOTES_FONT_SIZE_DEFAULT);
+        assert!(NOTES_FONT_SIZE_DEFAULT < NOTES_FONT_SIZE_MAX);
+        assert!(NOTES_FONT_SIZE_STEP > 0.);
+        assert_eq!(NOTES_FONT_SIZE_MIN, 10.);
+        assert_eq!(NOTES_FONT_SIZE_MAX, 28.);
+        assert_eq!(NOTES_FONT_SIZE_STEP, 1.);
     }
 }
