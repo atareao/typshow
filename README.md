@@ -9,6 +9,23 @@
 
 Typshow displays Typst slide decks on a fullscreen projector while you control navigation from a separate presenter window with page previews and editable notes.
 
+## Screenshots
+
+### Presenter Window
+The presenter window shows the current slide (top), next slide preview (bottom), navigation controls, theme toggle, and the notes panel on the right.
+
+![Presenter Window](docs/screenshot-presenter.png)
+
+### Audience / Projection Window
+The fullscreen projection window displayed to the audience on a secondary monitor or projector.
+
+![Audience Window](docs/screenshot-audience.png)
+
+### Notes Editing
+The notes panel in edit mode, showing Markdown formatting support with live preview.
+
+![Notes Editing](docs/screenshot-notes-edit.png)
+
 ## Features
 
 - **Dual-window interface** — presenter controls + fullscreen audience projection
@@ -76,6 +93,8 @@ The heading is also editable — click the ✏️ next to the heading text.
 
 Notes auto-save when navigating to another page if edits are dirty.
 
+![Notes Panel Editing](docs/screenshot-notes-edit.png)
+
 ## Architecture
 
 ```
@@ -86,7 +105,7 @@ Deck ── compiles Typst and rasterizes pages on demand
          └── typ → typst-compile → typst-render → RenderImage cache
 
 Notes ── SQLite (rusqlite) via NotesDb ── notes.db file alongside .typ
-          └── CRUD: page_number (PK), heading, content, updated_at
+           └── CRUD: page_number (PK), heading, content, updated_at
 ```
 
 The presenter and the audience are separate GPUI windows that share a single `Deck` entity; the audience window is opened and closed from the presenter. Typst sources are compiled and their pages rasterized on demand, cached as `RenderImage`s.
