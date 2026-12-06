@@ -1,4 +1,10 @@
 # Changelog
+## [0.7.1] - 2026-12-06
+
+### Documentation
+
+- *(handoff)* V0.7.0 publicada; sin pendientes
+- Add screenshots to README
 ## [0.7.0] - 2026-12-05
 
 ### Documentation
@@ -10,6 +16,10 @@
 ### Features
 
 - *(notas)* Tamaño de letra configurable con A−/A+
+
+### Miscellaneous Tasks
+
+- Release v0.7.0
 ## [0.6.0] - 2026-11-22
 
 ### Bug Fixes
